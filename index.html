@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>BM Wayfinder | HD Text Final</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.9.1/gsap.min.js"></script>
+    <style>
+        :root { --bm-red: #c0392b; --bm-gold: #d4af37; --glass: rgba(255, 255, 255, 0.98); }
+        * { box-sizing: border-box; }
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; font-family: 'Segoe UI', sans-serif; background: #000; }
+
+        /* Landing Page Layer */
+        #landing { 
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%; 
+            display: flex; flex-direction: column; align-items: center; justify-content: center; 
+            z-index: 100; background: #000; color: white; text-align: center;
+        }
+        #exterior-bg { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 5; opacity: 0.5; }
+
+        .btn-start { 
+            background: var(--bm-red); color: white; border: none; padding: 20px 60px; 
+            font-size: 1.3rem; border-radius: 50px; cursor: pointer; font-weight: bold; 
+            z-index: 20; position: relative; box-shadow: 0 10px 30px rgba(192, 57, 43, 0.4);
+        }
+
+        /* Map UI Layer */
+        #map-ui { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: 50; }
+        
+        .overlay { position: absolute; background: var(--glass); padding: 15px; border-radius: 12px; box-shadow: 0 8px 32px rgba(0,0,0,0.2); z-index: 60; pointer-events: auto; }
+        .top-card { top: 20px; left: 20px; width: 280px; }
+        .bottom-card { bottom: 30px; left: 50%; transform: translateX(-50%); width: 85%; max-width: 400px; text-align: center; border-bottom: 4px solid var(--bm-red); }
+
+        /* THE CANVAS CONTAINER - Forced to Fill Screen */
+        #canvas-container { 
+            position: absolute; top: 0; left: 0; width: 100vw; height: 100vh; 
+            z-index: 10; background: #d9dadb; 
+        }
+
+        select { width: 100%; padding: 12px; border-radius: 8px; border: 1px solid #ccc; font-size: 1rem; margin-top: 5px; }
+        .sync-btn { background: #007bff; color: white; border: none; padding: 14px; border-radius: 10px; font-weight: bold; cursor: pointer; width: 100%; margin-top: 10px; }
+    </style>
+</head>
+<body onload="initExterior()">
+
+    <div id="landing">
+        <div id="exterior-bg"></div>
+        <h1 style="letter-spacing: 8px; font-size: 2.5rem; z-index: 10;">BRITISH MUSEUM</h1>
+        <p style="color: var(--bm-gold); letter-spacing: 3px; z-index: 10; margin-bottom: 30px;">3D WAYFINDING SYSTEM</p>
+        <button class="btn-start" onclick="enterMuseum()">ENTER MUSEUM</button>
+    </div>
+
+    <div id="map-ui">
+        <div class="overlay top-card">
+            <label style="font-size: 0.7rem; font-weight: bold; color: #666; text-transform: uppercase;">Destination</label>
+            <select id="destination" onchange="startNav()">
+                <option value="">-- Choose Gallery --</option>
+                <option value="4">Rosetta Stone (R4)</option>
+                <option value="18">Parthenon (R18)</option>
+                <option value="2">Enlightenment (R2)</option>
+                <option value="62">Mummies (R62)</option>
+                <option value="10">Assyrian Lions (R10)</option>
+                <option value="33">China/South Asia (R33)</option>
+            </select>
+        </div>
+
+        <div class="overlay bottom-card">
+            <div id="status" style="color: var(--bm-red); font-weight: bold;">Location: Great Court</div>
+            <button class="sync-btn" onclick="syncLocation()">📡 SYNC POSITION</button>
+        </div>
+        
+        <div id="canvas-container"></div>
+    </div>
+
+    <script>
+        let extScene, extCamera, extRenderer; 
+        let scene, camera, renderer, userMarker, pathLine, readingRoomLabel;
+        let galleryMeshes = {}, galleryLabels = {};
+        let selectedRoomId = null, currentRoomId = null;
+        let maxAnisotropy; // Variable for texture sharpening
+
+        const rooms = {
+            "4": { name: "Rosetta Stone", x: -45, z: -40, color: 0xc0392b },
+            "18": { name: "Parthenon", x: 50, z: -45, color: 0x2980b9 },
+            "2": { name: "Enlightenment", x: -55, z: 50, color: 0x27ae60 },
+            "62": { name: "Mummies", x: 35, z: -70, color: 0xf39c12 },
+            "10": { name: "Assyrian Lions", x: -35, z: -75, color: 0x8e44ad },
+            "33": { name: "China/South Asia", x: 0, z: 80, color: 0x16a085 }
+        };
+
+        // 1. Landing Exterior (Same as before)
+        function initExterior() {
+            extScene = new THREE.Scene();
+            extCamera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+            extCamera.position.set(0, 30, 90);
+            extRenderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            extRenderer.setSize(window.innerWidth, window.innerHeight);
+            document.getElementById('exterior-bg').appendChild(extRenderer.domElement);
+            extScene.add(new THREE.AmbientLight(0xffffff, 1));
+            
+            const mat = new THREE.MeshStandardMaterial({ color: 0xdddddd });
+            const base = new THREE.Mesh(new THREE.BoxGeometry(100, 5, 30), mat);
+            extScene.add(base);
+            for(let i=0; i<8; i++) {
+                const col = new THREE.Mesh(new THREE.CylinderGeometry(2, 2, 30), mat);
+                col.position.set(-45 + (i * 13), 17.5, 10);
+                extScene.add(col);
+            }
+            animateExt();
+        }
+
+        function animateExt() {
+            if(!extRenderer) return;
+            requestAnimationFrame(animateExt);
+            extCamera.position.x = 80 * Math.sin(Date.now() * 0.0004);
+            extCamera.position.z = 80 * Math.cos(Date.now() * 0.0004);
+            extCamera.lookAt(0, 15, 0);
+            extRenderer.render(extScene, extCamera);
+        }
+
+        // 2. Transition Logic
+        function enterMuseum() {
+            gsap.to("#landing", { duration: 0.8, opacity: 0, onComplete: () => {
+                document.getElementById('landing').style.display = 'none';
+                document.getElementById('map-ui').style.display = 'block';
+                setTimeout(initMap, 50);
+            }});
+        }
+
+        // 3. --- CREATE HD SHARP SPRITE LABELS ---
+        function createLabel(text, color) {
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+            
+            // INCREASE RESOLUTION: Make the canvas larger than the display size
+            canvas.width = 1024; // Doubled from 512
+            canvas.height = 256; // Doubled from 128
+            
+            // Draw background rectangle
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+            ctx.roundRect(0, 0, 1024, 256, 40); ctx.fill();
+            
+            // Draw Text with larger font size for the high-res canvas
+            ctx.font = 'Bold 80px Arial'; // Increased font size
+            ctx.fillStyle = color; ctx.textAlign = 'center';
+            ctx.fillText(text, 512, 150); // Adjusted center position
+            
+            const texture = new THREE.CanvasTexture(canvas);
+            
+            // SHARPENING CRITICAL FIX: Add Anisotropy and Minification filtering
+            if (maxAnisotropy > 1) {
+                texture.anisotropy = maxAnisotropy; // Forces sharpening at angles
+            }
+            texture.minFilter = THREE.LinearMipmapLinearFilter;
+            texture.magFilter = THREE.LinearFilter;
+            
+            const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture }));
+            sprite.scale.set(35, 8, 1);
+            return sprite;
+        }
+
+        // 4. Main Interior Map
+        function initMap() {
+            const container = document.getElementById('canvas-container');
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0xd9dadb);
+            
+            camera = new THREE.PerspectiveCamera(50, container.clientWidth / container.clientHeight, 0.1, 2000);
+            camera.position.set(0, 220, 220);
+            camera.lookAt(0, 0, 0);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(container.clientWidth, container.clientHeight);
+            renderer.setPixelRatio(window.devicePixelRatio); // Match device resolution
+            container.appendChild(renderer.domElement);
+            
+            // Get the maximum anisotropy supported by the device's GPU
+            maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
+
+            scene.add(new THREE.AmbientLight(0xffffff, 1));
+            scene.add(new THREE.GridHelper(300, 30, 0x888888, 0xbbbbbb));
+
+            // Great Court
+            const rr = new THREE.Mesh(new THREE.CylinderGeometry(25, 25, 15, 64), new THREE.MeshStandardMaterial({ color: 0xffffff }));
+            rr.position.y = 7.5;
+            scene.add(rr);
+
+            // Reading Room Label (Added separately so it doesn't blink)
+            readingRoomLabel = createLabel("Reading Room", "black");
+            readingRoomLabel.position.set(0, 28, 0);
+            scene.add(readingRoomLabel);
+
+            // Add Galleries
+            Object.keys(rooms).forEach(id => {
+                const r = rooms[id];
+                const box = new THREE.Mesh(new THREE.BoxGeometry(20, 10, 20), new THREE.MeshStandardMaterial({ color: r.color }));
+                box.position.set(r.x, 5, r.z);
+                scene.add(box);
+                galleryMeshes[id] = box;
+
+                const label = createLabel(r.name, "black");
+                label.position.set(r.x, 28, r.z);
+                scene.add(label);
+                galleryLabels[id] = label;
+            });
+
+            userMarker = new THREE.Mesh(new THREE.SphereGeometry(5, 32, 32), new THREE.MeshBasicMaterial({ color: 0x007bff }));
+            userMarker.position.set(0, 5, 0);
+            scene.add(userMarker);
+
+            pathLine = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xc0392b }));
+            scene.add(pathLine);
+
+            animateMap();
+        }
+
+        function animateMap() {
+            requestAnimationFrame(animateMap);
+            if (selectedRoomId) {
+                const blink = (Math.sin(Date.now() * 0.01) + 1) / 2;
+                galleryMeshes[selectedRoomId].material.color.set(rooms[selectedRoomId].color).lerp(new THREE.Color(0x000000), blink);
+            }
+            renderer.render(scene, camera);
+        }
+
+        function startNav() {
+            selectedRoomId = document.getElementById('destination').value;
+            if (rooms[selectedRoomId]) {
+                const d = rooms[selectedRoomId];
+                pathLine.geometry.setFromPoints([
+                    new THREE.Vector3(userMarker.position.x, 2, userMarker.position.z),
+                    new THREE.Vector3(d.x, 2, d.z)
+                ]);
+                updateLabelStatus();
+            }
+        }
+
+        function updateLabelStatus() {
+            Object.keys(galleryLabels).forEach(id => {
+                scene.remove(galleryLabels[id]);
+                let txt = rooms[id].name;
+                let col = "black";
+                if(id === selectedRoomId) { txt = "⭐ DESTINATION"; col = "#c0392b"; }
+                if(id === currentRoomId) { txt = "📍 YOU ARE HERE"; col = "#007bff"; }
+                
+                galleryLabels[id] = createLabel(txt, col);
+                galleryLabels[id].position.set(rooms[id].x, 28, rooms[id].z);
+                scene.add(galleryLabels[id]);
+            });
+        }
+
+        function syncLocation() {
+            currentRoomId = "4"; // Rosetta Stone
+            const r = rooms[currentRoomId];
+            gsap.to(userMarker.position, { duration: 1.5, x: r.x, z: r.z });
+            document.getElementById('status').innerText = "Location: " + r.name;
+            updateLabelStatus();
+        }
+
+        window.addEventListener('resize', () => {
+            const w = window.innerWidth, h = window.innerHeight;
+            if(extRenderer) { extCamera.aspect = w/h; extCamera.updateProjectionMatrix(); extRenderer.setSize(w, h); }
+            if(renderer) { 
+                camera.aspect = w/h; camera.updateProjectionMatrix(); 
+                renderer.setSize(w, h); 
+            }
+        });
+    </script>
+</body>
+</html>
